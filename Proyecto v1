@@ -1,0 +1,67 @@
+import pandas as pd
+import numpy as np
+from sklearn.decomposition import PCA
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+
+# cargar los datos para dividir
+df = pd.read_csv('rsTrain.dat', sep='\s+', header=None)
+# separar características y clase
+X = df.iloc[:, :-1]  # datos
+y = df.iloc[:, -1]   # etiqueta (agua o tierra)
+
+
+#analisis de correlacion
+X.columns=['Banda 1','Banda 2', 'Banda 3', 'Banda 4']
+#calcular correlacion(pearson)
+corr = X.corr().abs()
+#mascara para el triangulo superior
+upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
+#definir umbral y seleccionar columnas rendundates a eliminar
+umbral = 0.90
+to_drop = [col for col in upper.columns if any(upper[col] > umbral)]
+#crear nuevo dataset sin bandas rendundantes
+X_corr = X.drop(columns=to_drop)
+print("\n--- Resultados del Filtro de Correlación ---")
+print(f"Columnas eliminadas (Corr > {umbral}): {to_drop}")
+print(f"Dimensiones: Original = {X.shape[1]} bandas | Tras filtro = {X_corr.shape[1]} bandas")
+
+
+# dividir el df
+X_train, X_test, y_train, y_test = train_test_split(X_corr, y, test_size=0.3, random_state=42)
+# pipeline
+pipe = Pipeline([
+    ("scaler", StandardScaler()),
+    ("pca", PCA(n_components=2)),
+    ("KNN", KNeighborsClassifier(n_neighbors=3))
+])
+# entrenar el modelo KNN
+pipe.fit(X_train, y_train)
+# 6. Extraer información del PCA entrenado para ver cuánta info conservó
+pca_step = pipe.named_steps['pca']
+varianza = pca_step.explained_variance_ratio_
+print("--- Análisis de Componentes Principales (PCA) ---")
+print(f"Componentes usados: 2 (reducido de {X.shape[1]} bandas)")
+print(f"Varianza explicada por PC1: {varianza[0]:.4f}")
+print(f"Varianza explicada por PC2: {varianza[1]:.4f}")
+print(f"Varianza TOTAL conservada:  {varianza.sum():.4f} ({(varianza.sum()*100):.2f}% de la información original)\n")
+# hacer predicciones
+y_knn_pred = pipe.predict(X_test)
+# métricas
+def calcular_metricas(y_real, y_pred):
+    acc = accuracy_score(y_real, y_pred)
+    prec = precision_score(y_real, y_pred, zero_division=0)
+    rec = recall_score(y_real, y_pred)
+    f1 = f1_score(y_real, y_pred)
+    return acc, prec, rec, f1
+
+acc_knn, prec_knn, rec_knn, f1_knn = calcular_metricas(y_test, y_knn_pred)
+# resultados
+print("--- Métricas de Clasificación ---")
+print(f"Accuracy (Exactitud):  {acc_knn:.4f}")
+print(f"Precision (Precisión): {prec_knn:.4f}")
+print(f"Recall (Sensibilidad): {rec_knn:.4f}")
+print(f"F1-Score: {f1_knn:.4f}")
