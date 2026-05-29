@@ -1,0 +1,132 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.decomposition import PCA
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+
+# --- 1. Cargar y preparar los datos ---
+df = pd.read_csv('rsTrain.dat', sep='\s+', header=None)
+
+X = df.iloc[:, :-1]  # datos
+y = df.iloc[:, -1]   # etiqueta (agua o tierra)
+
+X.columns = ['Banda 1', 'Banda 2', 'Banda 3', 'Banda 4']
+
+# --- 2. Análisis y Filtro de Correlación ---
+corr = X.corr().abs()
+upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
+umbral = 0.90
+to_drop = [col for col in upper.columns if any(upper[col] > umbral)]
+X_corr = X.drop(columns=to_drop)
+
+print("\n--- Resultados del Filtro de Correlación ---")
+print(f"Columnas eliminadas (Corr > {umbral}): {to_drop}")
+print(f"Dimensiones: Original = {X.shape[1]} bandas | Tras filtro = {X_corr.shape[1]} bandas\n")
+
+# --- 3. Configurar Pipeline y Función de Métricas ---
+pipe = Pipeline([
+    ("scaler", StandardScaler()),
+    ("pca", PCA(n_components=2)),
+    ("KNN", KNeighborsClassifier(weights="distance"))
+])
+
+def calcular_metricas(y_real, y_pred):
+    acc = accuracy_score(y_real, y_pred)
+    prec = precision_score(y_real, y_pred, zero_division=0)
+    rec = recall_score(y_real, y_pred)
+    f1 = f1_score(y_real, y_pred)
+    return acc, prec, rec, f1
+
+# --- 4. Ejecutar 30 pruebas independientes para cada K ---
+valores_k = [3, 7, 9, 51]
+n_ejecuciones = 30
+
+print(f"--- Resultados de Evaluación ({n_ejecuciones} ejecuciones por K) ---")
+
+# Listas para guardar la varianza del PCA a través de las corridas
+pca_var_pc1 = []
+pca_var_pc2 = []
+
+for k in valores_k:
+    pipe.set_params(KNN__n_neighbors=k)
+
+    # Almacenadores temporales para las métricas de las 30 ejecuciones
+    acc_list, prec_list, rec_list, f1_list = [], [], [], []
+
+    for i in range(n_ejecuciones):
+        # random_state=i asegura que cada una de las 30 ejecuciones use una partición distinta
+        X_train, X_test, y_train, y_test = train_test_split(X_corr, y, test_size=0.25, random_state=i,stratify=y)
+
+        # Entrenar y predecir
+        pipe.fit(X_train, y_train)
+        y_pred = pipe.predict(X_test)
+
+        # Calcular y guardar métricas
+        acc, prec, rec, f1 = calcular_metricas(y_test, y_pred)
+        acc_list.append(acc)
+        prec_list.append(prec)
+        rec_list.append(rec)
+        f1_list.append(f1)
+
+        # Extraer info del PCA (solo necesitamos recolectarla en un ciclo K para promediar)
+        if k == valores_k[0]:
+            pca_step = pipe.named_steps['pca']
+            pca_var_pc1.append(pca_step.explained_variance_ratio_[0])
+            pca_var_pc2.append(pca_step.explained_variance_ratio_[1])
+
+    # Imprimir resultados consolidados (Promedio ± Desviación Estándar)
+    print(f"Resultados para K = {k}:")
+    print(f"  Exactitud (Acc): Promedio : {np.mean(acc_list):.4f}, Desv Est: {np.std(acc_list):.4f}")
+    print(f"  Precisión:      Promedio: {np.mean(prec_list):.4f}, Desv Est: {np.std(prec_list):.4f}")
+    print(f"  Sensibilidad:   Promedio: {np.mean(rec_list):.4f}, Desv Est: {np.std(rec_list):.4f}")
+    print(f"  F1-Score:       Promedio: {np.mean(f1_list):.4f}, Desv Est: {np.std(f1_list):.4f}\n")
+
+# --- 5. Resultados del PCA ---
+# Promediamos la varianza retenida a lo largo de las 30 divisiones de datos
+mean_pc1 = np.mean(pca_var_pc1)
+mean_pc2 = np.mean(pca_var_pc2)
+total_var = mean_pc1 + mean_pc2
+print("--- Análisis de Componentes Principales (PCA) Promedio ---")
+print(f"Componentes usados: 2 (reducido de {X.shape[1]} bandas)")
+print(f"Varianza explicada por PC1: {mean_pc1:.4f}")
+print(f"Varianza explicada por PC2: {mean_pc2:.4f}")
+print(f"Varianza TOTAL conservada:  {total_var:.4f} ({(total_var*100):.2f}% de la información original)\n")
+
+
+
+#ENTRENAMIENTO DEL MODELO DEFINITIVO :v
+pipe_final = Pipeline([
+    ("scaler", StandardScaler()),
+    ("pca", PCA(n_components=2)),
+    ("KNN", KNeighborsClassifier(n_neighbors=7, weights="distance"))
+])
+pipe_final.fit(X, y)
+#ABRIR ARCHIVOS DE LAS BANDAS.
+vector_b1 = np.fromfile('band1.irs', dtype=np.uint8)
+vector_b2 = np.fromfile('band2.irs', dtype=np.uint8)
+vector_b3 = np.fromfile('band3.irs', dtype=np.uint8)
+vector_b4 = np.fromfile('band4.irs', dtype=np.uint8)
+
+#Juntamos los 4 vectores en DF
+df_imagen = pd.DataFrame({
+    'Banda 1': vector_b1,
+    'Banda 2': vector_b2,
+    'Banda 3': vector_b3,
+    'Banda 4': vector_b4
+})
+#VISUALIZACION
+predicciones_1D = pipe_final.predict(df_imagen)
+print("Reconstruyendo la imagen a 512x512.........")
+imagen_binaria = predicciones_1D.reshape(512, 512)
+#creamos la grafica
+plt.figure(figsize=(10, 10))
+#mapeo de colores
+plt.imshow(imagen_binaria, cmap='gray')
+plt.title(f"Clasificación Satelital Binaria (KNN)\nPCA: 2 Componentes", fontsize=14)
+plt.savefig('mapa_clasificado_kolkata.png', bbox_inches='tight', dpi=300)
+plt.show()
+print("¡Proceso completado! Imagen guardada como 'mapa_clasificado_kolkata.png'.")
