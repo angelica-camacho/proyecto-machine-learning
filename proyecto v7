@@ -10,6 +10,8 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
 
 # cargar y separar datos de etiqueta
 df = pd.read_csv('rsTrain.dat', sep='\s+', header=None)
+# barajear los datos
+df = df.sample(frac=1, random_state=42).reset_index(drop=True)
 X = df.iloc[:, :-1]  # datos
 y = df.iloc[:, -1]   # etiqueta (agua o tierra)
 # definir el nombre las columnas (bandas)
