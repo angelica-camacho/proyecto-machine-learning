@@ -1,0 +1,125 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.decomposition import PCA
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+
+# 1. Cargar datos
+df = pd.read_csv('rsTrain.dat', sep='\s+', header=None)
+
+# --- CORRECCIÓN: Barajado aleatorio uniforme del dataset original ---
+df_shuffled = df.sample(frac=1, random_state=42).reset_index(drop=True)
+
+X = df_shuffled.iloc[:, :-1]  # Datos (4 bandas)
+y = df_shuffled.iloc[:, -1]   # Etiqueta (0: tierra, 1: agua)
+X.columns = ['Banda 1', 'Banda 2', 'Banda 3', 'Banda 4']
+
+# Pipeline optimizado: Escalado + PCA (Opcional pero recomendado si se usa completo) + KNN
+pipe = Pipeline([
+    ("scaler", StandardScaler()),
+    ("pca", PCA(n_components=2)), # Reduce las 4 bandas a 2 componentes principales
+    ("KNN", KNeighborsClassifier(weights="distance"))
+])
+
+def calcular_metricas(y_real, y_pred):
+    acc = accuracy_score(y_real, y_pred)
+    prec = precision_score(y_real, y_pred, zero_division=0)
+    rec = recall_score(y_real, y_pred)
+    f1 = f1_score(y_real, y_pred)
+    return acc, prec, rec, f1
+
+valores_k = [3, 7, 9, 51]
+n_ejecuciones = 30
+
+print(f"--- Resultados de Evaluación ({n_ejecuciones} ejecuciones por K) ---")
+
+promedios_acc = []
+promedios_f1 = []
+promedios_prec = []
+promedios_rec = []
+
+for k in valores_k:
+    pipe.set_params(KNN__n_neighbors=k)
+    acc_lista, prec_lista, rec_lista, f1_lista = [], [], [], []
+    
+    for i in range(n_ejecuciones):
+        # El random_state=i asegura 30 particiones independientes distintas
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, random_state=i, stratify=y)
+        
+        pipe.fit(X_train, y_train)
+        y_pred = pipe.predict(X_test)
+        
+        acc, prec, rec, f1 = calcular_metricas(y_test, y_pred)
+        acc_lista.append(acc)
+        prec_lista.append(prec)
+        rec_lista.append(rec)
+        f1_lista.append(f1)
+        
+    promedios_acc.append(np.mean(acc_lista))
+    promedios_prec.append(np.mean(prec_lista))
+    promedios_rec.append(np.mean(rec_lista))
+    promedios_f1.append(np.mean(f1_lista))
+    
+    # --- CORRECCIÓN: Cálculo e impresión de Mejor y Peor resultado exigidos ---
+    print(f"Resultados para K = {k}:")
+    print(f"  Exactitud (Acc): Promedio: {np.mean(acc_lista):.4f} | Desv Est: {np.std(acc_lista):.4f}")
+    print(f"                   Mejor (Máx): {np.max(acc_lista):.4f} | Peor (Mín): {np.min(acc_lista):.4f}")
+    print(f"  F1-Score:        Promedio: {np.mean(f1_lista):.4f} | Mejor: {np.max(f1_lista):.4f} | Peor: {np.min(f1_lista):.4f}\n")
+
+# --- Gráfica de desempeño ---
+plt.figure(figsize=(10, 6))
+plt.plot(valores_k, promedios_acc, marker='o', linestyle='-', color='blue', label='Exactitud (Acc)')
+plt.plot(valores_k, promedios_f1, marker='s', linestyle='--', color='green', label='F1-Score')
+plt.title("Desempeño del Modelo KNN según el número de vecinos (K)", fontsize=14, pad=15)
+plt.xlabel("Número de Vecinos (K)", fontsize=12)
+plt.ylabel("Valor Promedio", fontsize=12)
+plt.xticks(valores_k)
+plt.legend(loc="lower right")
+plt.grid(True, linestyle='--', alpha=0.6)
+plt.tight_layout()
+plt.savefig("grafica_desempeno_knn.png", dpi=300)
+plt.show()
+
+# --- Clasificación de la Imagen Satelital Final ---
+# Elige el mejor K basado en tus pruebas (por ejemplo, K=7)
+best_k = 7 
+pipe_final = Pipeline([
+    ("scaler", StandardScaler()),
+    ("pca", PCA(n_components=2)),
+    ("KNN", KNeighborsClassifier(n_neighbors=best_k, weights="distance"))
+])
+
+# Entrenamos con la totalidad de los datos disponibles en el archivo de entrenamiento
+pipe_final.fit(X, y)
+
+# Cargar las imágenes de las bandas (512x512 píxeles)
+vector_b1 = np.fromfile('band1.irs', dtype=np.uint8)
+vector_b2 = np.fromfile('band2.irs', dtype=np.uint8)
+vector_b3 = np.fromfile('band3.irs', dtype=np.uint8)
+vector_b4 = np.fromfile('band4.irs', dtype=np.uint8)
+
+df_imagen = pd.DataFrame({
+    'Banda 1': vector_b1,
+    'Banda 2': vector_b2,
+    'Banda 3': vector_b3,
+    'Banda 4': vector_b4
+})
+
+# Predicción completa
+predicciones = pipe_final.predict(df_imagen)
+imagen_binaria = predicciones.reshape(512, 512)
+
+# --- CORRECCIÓN VISUAL: Asegurar mapa binario estricto según PDF ---
+# El PDF pide: Tierra = Negro (0), Agua = Blanco (1)
+plt.figure(figsize=(10, 10))
+plt.imshow(imagen_binaria, cmap='gray') 
+plt.title(f"Clasificación Satelital Binaria (KNN con K={best_k})\nNegro: Tierra | Blanco: Agua", fontsize=14)
+plt.axis('off')
+plt.savefig('mapa_clasificado_kolkata.png', bbox_inches='tight', dpi=300)
+plt.show()
+
+print("Proceso completado. Imagen guardada como 'mapa_clasificado_kolkata.png'.")
